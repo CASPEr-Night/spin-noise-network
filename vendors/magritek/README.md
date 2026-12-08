@@ -1,26 +1,40 @@
 # Magritek Spinsolve port (Work Package B)
 
-**Status: DRAFT PENDING BENCH VALIDATION.** The macro has never run on a
-Spinsolve. However, a documentation-verification pass (2026-08-26, log below)
-checked it construct-by-construct against Magritek's own SpinsolveExpert
-manuals and real SpinsolveExpert macros/output found in public repositories;
-most of the original `UNVERIFIED` marks are now resolved with citations, the
-macro was restructured into the *documented* SpinsolveExpert automation-script
-shape, and the remaining marks are genuinely bench-only (checklist below).
-The Python side (reader, packer adapter, synthetic-data generator) is tested
-end-to-end against the bundle contract, and its two file-format parsers have
-now also been checked against a real Spinsolve experiment folder (see log).
+**Status (2026-12-07): bench-tested on one instrument; a good start, not
+more.** The fixed-field path of the macro ran end to end on a Spinsolve 80
+Ultra with SpinsolveExpert 2.02.19 (one afternoon, one unit, water samples):
+gain ladder, small-flip reference, no-pulse noise blocks, closing reference,
+files on disk, session packed and passed through `--selftest`. A spin-noise
+feature at the water line was seen in a bench quick-look; preliminary,
+internal. What that session found and fixed is in
+[Bench session 2026-12-07](#bench-session-2026-12-07). What it did **not**
+cover:
+
+- other Spinsolve models and other Expert versions (the gain menu alone is
+  model-specific);
+- a working field sweep: the loop ran once and wrote its files, but the
+  field did not go where it was told (see [Field sweep](#field-sweep));
+- the compiled `SpinNoiseNoPulse` path (`useNoPulseSeq = "yes"`);
+- an upload of a real bundle, and unattended running;
+- the analysis: `analysis/facility_report.py` cannot read Spinsolve raw
+  data yet, so a Spinsolve bundle is stored but not reported on.
+
+Before the bench session a documentation-verification pass (2026-08-26, log
+below) had checked the macro construct by construct against Magritek's
+manuals and public SpinsolveExpert macros. That pass got the architecture
+right and several details wrong; the bench section lists them.
 Maintainer contact: jwbquantum@gmail.com.
 
 ## Contents
 
 | file | what it is | status |
 |---|---|---|
-| `spin_noise_run_spinsolve.mac` | SpinsolveExpert automation script (draft) | doc-verified 2026-08-26; needs bench session |
-| `magritek_reader.py` | acqu.par + .1d parser and bundle packer adapter | tested against synthetic data |
-| `make_synthetic_magritek_data.py` | builds a fake Spinsolve session for testing | working |
-| `test_magritek_chain.sh` | synthetic session → pack → uploader `--selftest` | working, run it |
-| `BENCHTOP_FEASIBILITY.md` + `benchtop_feasibility.py` | the physics memo and its calculation | done |
+| `spin_noise_run_spinsolve.mac` | SpinsolveExpert automation script, version 0.3.1. **Windows (CRLF) line endings, keep them** | fixed-field path ran on one Spinsolve 80 Ultra (Expert 2.02.19); time stamps ran once (sweep test); field sweep does not work yet |
+| `magritek_reader.py` | acqu.par + .1d parser and bundle packer adapter | tested against synthetic data and against one real session of the macro (packs, passes `--selftest`) |
+| `quicklook_spinsolve.py` | bench quick-look: averaged noise power spectrum around the water line, a fit, and the same fit at off-line control frequencies (numpy, scipy, matplotlib) | tested on synthetic data and on that instrument's sessions; not the network report |
+| `make_synthetic_magritek_data.py` | builds fake Spinsolve sessions for testing, in the original layout and in the layout the macro really writes | working |
+| `test_magritek_chain.sh` | synthetic sessions → pack → uploader `--selftest`, all layouts | working, run it |
+| `BENCHTOP_FEASIBILITY.md` + `benchtop_feasibility.py` | the physics memo and its calculation | done before the bench session; inputs still unmeasured |
 
 ## Why a benchtop port at all
 
@@ -46,8 +60,10 @@ The science protocol survives the port unchanged:
 - **Operator questions**: facility, sample composition (H₂O fraction — the
   2022 lesson applies with full force), temperature, lock state, run
   duration, contact/consent. Six questions, same as TopSpin.
-- **Answers file**: the macro writes `answers.json` in the session directory;
-  the packer merges it with the parsed acquisition parameters. This is the
+- **Answers file**: the macro writes `answers.par` in the session directory
+  (JSON text under a `.par` name, because Prospa's `save()` refuses a
+  `.json` name); the packer merges it with the parsed acquisition
+  parameters. This is the
   same division of labor as `spin_noise_run.py` (dialogs → meta) on Bruker.
 - **Bundle contract**: `magritek_reader.py` emits schema **2.0** bundles
   (`vendor: "magritek"`, `instrument.magritek` block) validated by
@@ -70,12 +86,15 @@ The science protocol survives the port unchanged:
   Proton experiment with `90Amplitude1H = -85`, which the Pulse Programming
   Guide documents as **"no power"** (V1.40 p10; the amplitude scale is
   −85…0 dB). The residual excitation (~1e-5 deg tip with the 0.5 µs minimum
-  pulse) is logged in `answers.json` as a built-in micro-reference — the
+  pulse) is logged in `answers.par` as a built-in micro-reference — the
   2022 attenuator lesson applied. No detach also means no detach-induced
   tuning-state steps, removing the pilot's main line-motion systematic.
 - **No BSMS, no deuterium lock — but there IS a lock.** Spinsolve uses an
   *external hardware lock*: a separate reference sample and channel built
-  into the magnet, no D₂O needed (vendor-documented across the family). The
+  into the magnet, no D₂O needed (vendor-documented across the family). On
+  the 80 Ultra at the bench it is a ¹⁹F lock at 75.3495 MHz (¹H at
+  80.0855 MHz) acting through a DAC-driven offset coil, which is also what
+  makes a small field sweep possible (see [Field sweep](#field-sweep)). The
   Bruker failure mode "field sweep left running" (the 2022 kHz-smearing
   lesson) has no direct equivalent; the analogous questions here are
   (i) whether the external lock actively steps B₀ during a noise block and
@@ -95,9 +114,11 @@ The science protocol survives the port unchanged:
 - **Receiver gain** is `rxGain` in dB (name confirmed in a real Spinsolve
   acqu.par, where `rxGain = 70` was observed). Legal values are a
   model-specific **discrete menu** (`$gData->rxGainMenu$` in the stock
-  interface files), so the macro's gain parameters use that same menu and
-  the hard-coded ladder gains [0, 20, 40, 60] must be snapped to menu values
-  at the bench (checklist item 4). The bundle stores Bruker-comparable
+  interface files), so the macro's gain parameters use that same menu. On
+  the Spinsolve 80 Ultra the menu runs −10 … 35 dB in 3 dB steps; the
+  ladder is now [−1, 8, 20, 35] dB, the reference gain 8 dB and the noise
+  gain 35 dB, all on that menu. Another model needs its own check against
+  the dropdown (checklist item 4). The bundle stores Bruker-comparable
   *linear amplitude* gain `rg = 10^(rxGain_dB/20)` per experiment and the
   raw dB value in `instrument.magritek.rx_gain`.
 - **N separate 1D noise acquisitions** instead of one pseudo-2D: Prospa
@@ -108,8 +129,11 @@ The science protocol survives the port unchanged:
   TopSpin in principle. Prospa has a verified `time()` function (used as a
   seconds-valued clock in real Kea and SpinsolveExpert macros: `time(0)` /
   `t1 = time()` / `while(time()-t1 < …)`); the macro records per-block
-  start/end from it and the packer forwards them. Its epoch and resolution
-  are undocumented — bench item 7. SpinsolveExpert's own experiment folders
+  start/end from it and the packer forwards them. Bench: `time()` counts
+  seconds since Prospa started, so it gives durations, not dates; macro
+  0.3.1 adds the PC's local date and time as text (`getdate()`,
+  `gettime()`) once per block, from which the packer builds the clock
+  audit. That addition has not run on the instrument yet (item 7). SpinsolveExpert's own experiment folders
   are named `yymmdd-hhmmss …` (User Manual App. A), giving a 1 s absolute
   anchor if needed.
 
@@ -134,26 +158,41 @@ The science protocol survives the port unchanged:
    protocols always pulse. It remains useful as a setup/reference fallback
    on facilities without an Expert license; noise blocks require Expert.
 
-## Operator flow (target: one bench visit, then unattended runs)
+## Operator flow (as it ran on 2026-12-07; attended)
 
-1. Fill a standard 5 mm tube with water (~550 μL); record what it is.
-2. Load sample, run the standard shim (`QuickShim` is fine; record result).
-3. In SpinsolveExpert: add the folder containing
-   `spin_noise_run_spinsolve.mac` to the menu (drag-and-drop onto the menu
-   bar — documented, User Manual §4.2), select it, fill in the six-question
-   parameter list (or accept the defaults pre-edited in the entry
-   procedure), press Run, confirm the summary dialog. Optionally first
-   create the `SpinNoiseNoPulse` experiment (copy the Proton experiment
-   files, edit the pulse program to the acquire-only body given in the
-   macro header, compile) and set `useNoPulseSeq = "yes"`; the default path
-   needs no compilation.
-4. The macro runs ladder → reference → N noise blocks → reference, writing
-   each block to the session directory plus `answers.json`. Default session
-   ~45 min; operator needed for the first ~5.
-5. On any machine with Python 3:
-   `python3 vendors/magritek/magritek_reader.py pack <session_dir>` →
-   `spinnoise_*.zip`; then the normal
-   `python3 uploader/upload_bundle.py <zip>`.
+1. Copy `spin_noise_run_spinsolve.mac` to the Spinsolve PC **without
+   changing its line endings**. A git checkout of this repository gives the
+   right (CRLF) endings; if the file went through an editor or a tool that
+   normalises to Unix endings, the script will load silently and do nothing
+   (first entry of the Spinsolve part of `docs/TROUBLESHOOTING.md`).
+2. Fill a standard 5 mm tube with water; record what it is. Plain water and
+   5 % H₂O in D₂O behave very differently here (see the bench section).
+3. Load the sample, lock and shim the usual way. For a field sweep also run
+   Setup > Find lock signal in this Expert session.
+4. In SpinsolveExpert: put the macro in a folder of its own, drag that
+   folder onto the menu bar (User Manual V1.41 §4.2), pick
+   `spin_noise_run_spinsolve` from the new menu. The command line prints
+   "spin_noise_run_spinsolve: added to the experiment list" when the file
+   was parsed. Fill in the parameter list, press Run, confirm the summary
+   dialog.
+5. The macro runs ladder → reference → N noise blocks → closing reference,
+   each block in a numbered folder under
+   `C:/SpinNoiseNetwork/spinnoise_<slug>_<tag>/`, and rewrites
+   `answers.par` after every block, so a session that stops early can
+   still be packed. With the defaults (12 noise blocks of 6.55 s) a session
+   takes a few minutes; 100 blocks took about a quarter of an hour.
+6. Copy the session folder to any machine with Python 3. A look at the
+   bench (needs numpy, scipy, matplotlib):
+   `python3 vendors/magritek/quicklook_spinsolve.py <session_dir> --seg-hz 0.3`
+   Then `python3 vendors/magritek/magritek_reader.py pack <session_dir>` →
+   `spinnoise_*.zip`, and the normal
+   `python3 uploader/upload_bundle.py <zip>` (`--selftest` first).
+
+Not done yet, and therefore not promised: unattended overnight running, and
+the compiled `SpinNoiseNoPulse` experiment (copy the Proton experiment
+files, reduce the pulse program to the acquire-only body in the macro
+header, compile, set `useNoPulseSeq = "yes"`). The default path needs no
+compilation.
 
 ## File-format facts used by the reader (with provenance)
 
@@ -178,6 +217,28 @@ The science protocol survives the port unchanged:
   `V1.1`, with `dataType = 504` for a 1D complex FID (observed, not
   vendor-documented); the reader still checks structural consistency
   rather than magic values.
+- **What the macro's own save path writes is different** (bench
+  2026-12-07, Expert 2.02.19): `ucsFiles:saveMNovaData(result->tData,
+  "data.1d", …)` called from a script gives `dataType = 501` and a payload
+  of **2N floats**, the interleaved re/im pairs with no x axis. The reader
+  accepts both layouts and reports which one it found (`inspect` shows
+  `layout`). The same call rewrites `acqu.par` in the folder.
+- `acqu.par` from `save("acqu.par", list(acqPar))` carries the ¹H frequency
+  as `b1Freq1H`, and Prospa prints a double with a trailing `d`
+  (`b1Freq1H = 80.0855942999999968d`). The reader takes `b1Freq`, else
+  `b1Freq1H`, and reads the `d` form as a number. The same trailing `d`
+  appears in numbers the macro interpolates into `answers.par`; the reader
+  strips it there too.
+- `answers.par` is JSON text. Blocks written by macro 0.3.1 carry
+  `prospa_start_s`, `prospa_end_s` (seconds since Prospa started),
+  `end_date_local` (e.g. `07-Dec-26`) and `end_time_local` (`15:22:14`);
+  the session carries `lock_offset_1h_hz`. Files from the 0.2.x bench
+  drafts carry `wall_start_ms` / `wall_end_ms`, which are relative
+  (milliseconds since Prospa started) and are therefore not used for the
+  clock audit.
+- A field-sweep run is a parent folder with `step0`, `step1`, … and a
+  `lock_at_start.par`; every step folder is a session of its own and is
+  packed on its own. `pack` on the parent stops and says so.
 - Parameter names and units are now confirmed twice over: `b1Freq` (MHz),
   `rxGain` (dB), `rxPhase`, `nrPnts`, `nrScans`, `dwellTime` (µs),
   `bandwidth` (kHz), `lowestFrequency`, `rxChannel`, plus `acqTime` (ms),
@@ -188,7 +249,130 @@ The science protocol survives the port unchanged:
   (= 1000/dwellTime). The reader still parses leniently and records what
   it finds verbatim.
 
+## Bench session 2026-12-07
+
+One afternoon at a Spinsolve 80 Ultra, SpinsolveExpert 2.02.19, plain water
+and 5 % H₂O in D₂O in 5 mm tubes. Everything below was seen on that one
+instrument; none of it has been repeated elsewhere. Each line is a finding
+and what was changed.
+
+| # | what happened | cause | change |
+|---|---|---|---|
+| 1 | Picking the script from the menu did nothing; the command line said "Procedure 'interface' not found" | the file had Unix line endings; Prospa then reads the whole file as one line | the macro is kept with CRLF endings, `.gitattributes` pins them, `testing/static_check.py` checks them, and the entry procedure prints a line so a parsed file is visible in the CLI |
+| 2 | the parameter interface did not build from a 5-column matrix | Expert 2.02.19 wants the flat list, five strings per row, of Magritek's V5 interface descriptions, and the batch-list procedures (`addCommand`, `renameCommand`, `parameterChanged`, `expectedDuration`) | `interface()` rewritten in that form, the four procedures added |
+| 3 | "more variables specified than returned" from `ucsPlot:getPlotReferences`, then "null variable -> class function" | the stock Proton experiment asks for a time-domain and a frequency-domain plot; the script offered one region | two plot regions (`["pt1";"pt2"]`), `InitPlot` in `backdoor`, and a guard that stops the run when `RunExpt` returns nothing |
+| 4 | "invalid operator" on the summary-dialog text | a string with several `$…$` substitutions between loose words did not parse | one substitution per line |
+| 5 | "rxGain index is not valid - resetting to -1 dB" (and "… 8 dB") | gains off this model's menu. The menu is −10 … 35 dB in 3 dB steps. The message is not fatal: Expert carries on at another gain, which is worse than stopping | ladder [−1, 8, 20, 35] dB, reference 8 dB, noise 35 dB |
+| 6 | "invalid extension for this data" | `save()` refuses a `.json` file name | the answers file is `answers.par` (JSON text), written inside `try`; the reader takes either name |
+| 7 | the session folders held `acqu.par` but no `data.1d` | `ucsFiles:saveMNovaData` writes only when the parameter list it is given has `saveData = "true"`, with `dataDirectory` and `expName` pointing at the folder | the macro sets all three before the call |
+| 8 | `data.1d` did not have the layout the reader expected | from a script the file is `dataType` 501 with 2N floats (re/im pairs, no x axis) | reader and quick-look accept both layouts |
+| 9 | the reader found no ¹H frequency and could not read some numbers | the real key is `b1Freq1H`; Prospa prints doubles with a trailing `d` | reader handles both |
+| 10 | block times in the answers file were small numbers | `time()` is seconds since Prospa started, not a date | macro 0.3.1 records `time()` at both ends of a block and the local date and time text from `getdate()` / `gettime()`; the reader ignores the relative values of older files. **Not yet run on the instrument** |
+| 11 | calibrated-pulse key | `gData->getXChannelParameters("1H")` gives `PulseLength_1H` (10.9 µs on this unit), as guessed from the ¹⁹F name | confirmed; a 5° reference is 0.61 µs, above the 0.5 µs floor |
+
+What the afternoon showed besides syntax:
+
+- The whole fixed-field sequence ran repeatedly, the longest record being 93
+  noise blocks (about ten minutes of noise) that ended early when the
+  sample was taken out, so it has no closing reference. That session packs
+  (198 files) and passes `--selftest`.
+- A coherent average of the no-pulse blocks on plain water showed no line:
+  no residual excitation was seen from the −85 dB, 0.5 µs event at that
+  depth. Transmitter output was not measured directly.
+- Sample composition matters more than anything in the script. The
+  reference signal decayed at about 2 /s for 5 % H₂O in D₂O and about
+  11 /s for plain water: radiation damping, as the feasibility memo
+  expects, and plain water is the sample to use.
+- A spin-noise feature at the water line was seen in a bench quick-look of
+  the plain-water record; preliminary, internal. It has not been through
+  the network analysis, which cannot read these files yet.
+- The lock stayed on throughout. Whether the lock channel puts anything
+  into the ¹H band during a noise block was not looked at.
+
+## Field sweep
+
+**Does not work yet. Leave `sweepSteps = 1`.** The loop ran once at the
+bench on 2026-12-07 (3 steps of 50 Hz, 4 noise blocks per step, 10 s
+settle). The mechanics were right: three step folders, references and
+noise blocks in each, the same carrier in all three, and each step packs.
+The field was not:
+
+| step | offset asked for (at ¹H) | water line from the carrier |
+|---|---|---|
+| 0 | 0 Hz | +94.6 Hz |
+| 1 | 50 Hz | +912.9 Hz |
+| 2 | 100 Hz | +840.0 Hz |
+
+Within each step the opening and closing references agree to one bin
+(0.6 Hz), so the line was not still moving; it was simply somewhere else.
+After the sweep the lock frequency was not the starting one, and Lock and
+Calibrate then returned a value 115 Hz (at the lock) below the start. The
+cause is not established. `setLockParameters` switches the lock off,
+writes the settings and switches it on again; one reading is that the lock
+does not re-capture after a changed frequency and the magnet sits near its
+uncorrected field. The lock indicator was not watched during the test.
+
+Earlier the same day one step of 50 Hz was made by hand with the commands
+below and the line moved, but the two records either side of it were
+separated by the sample being taken out and put back, so that is not a
+clean measurement of the step either.
+
+Next test, by hand, lock indicator in view: a 10 Hz step, a Proton scan at
+once and again after 30 s, then a further 40 Hz, then Lock and Calibrate.
+
+How it works on this instrument, read from Magritek's own macros in the
+Expert install (`Macros/Spinsolve-Expert/Classes/seLock.mac`):
+
+- The lock is an internal ¹⁹F reference; the lock loop holds the field by
+  driving an offset coil from a DAC. The DAC's total range corresponds to
+  2320 Hz. Changing the lock's *target frequency* therefore moves the
+  field while the lock stays closed.
+- Expert has a function meant for this, `gLock->offsetLockFrequency(Hz)`.
+  On 2.02.19 it fails ("Invalid variable name 'gData->lockPref'"). The
+  three commands the macro uses instead (they run without an error; what
+  they do to the field is the open question above):
+
+  ```
+  p = gLock->uBPar
+  p->b1Freq = p->b1Freq + 50e-6d
+  gLock->setLockParameters(p, gData->specParameters)
+  ```
+
+  `b1Freq` is the lock (¹⁹F) frequency in MHz, so `50e-6d` is 50 Hz at the
+  lock and about 53 Hz at ¹H (ratio 80.0855 / 75.3495). The macro takes its
+  step size at the ¹H frequency and converts.
+- `gLock->uBPar` exists only after **Setup > Find lock signal** has run in
+  the current Expert session. Without it the macro stops with a message
+  before acquiring anything.
+- `print(gLock->uBPar->b1Freq)` shows where the lock is. Write the number
+  down before a sweep.
+
+What the macro does with `sweepSteps = N`, `sweepStep_Hz = s`:
+
+- step `k` sits at `k·s` Hz (at ¹H) from the starting field; after each
+  move it waits `sweepSettle_s`;
+- each step is a complete session in `<session>/step<k>/` (reference, noise
+  blocks, closing reference; the gain ladder only in step 0), with the
+  offset recorded as `lock_offset_1h_hz` in that step's `answers.par`. The
+  references of each step measure where the line really went;
+- the starting lock frequency is written to `<session>/lock_at_start.par`;
+- the starting frequency is written back at the end and after Stop. Prospa
+  cannot nest `try` statements, so a macro error inside the loop aborts
+  before that. In the bench test the write-back did not leave the lock
+  where it started; run Lock and Calibrate after any sweep attempt;
+- the total excursion is limited to 500 Hz in the macro. The usable range
+  on a given magnet, how long the lock needs to settle, and whether the
+  shims hold across it are all unmeasured.
+
+Pack each step folder on its own; `pack` on the parent folder says so.
+
 ## Documentation verification log (2026-08-26)
+
+*Historical: this is the pre-bench record. Where it and the bench section
+disagree, the bench section is right. In particular corrections 3 and 7
+below were overtaken (`save()` does refuse `.json`; `getdate()` and
+`gettime()` exist), and the 5-column `ctrlLayout` taken from S4 did not
+work on Expert 2.02.19.*
 
 The original plan assumed an expert human reviewer for the draft macro; none
 was available, so public documentation became the reviewer. Every construct
@@ -349,72 +533,59 @@ keyed to the bench checklist.
   the public web; the bench session has the full help viewer (F1) and
   should use it to close items 6–8 quickly.
 
-## Validation checklist — first bench session on a real Spinsolve
+## Validation checklist
 
-Genuinely bench-only items, in order. Items 1–8 close the `UNVERIFIED(n)`
-marks in `spin_noise_run_spinsolve.mac` (item 5 closes the lock question
-recorded in `answers.json` rather than a syntax mark); 9–10 are the run
-itself:
+The original first-bench list, with what the session of 2026-12-07 did to
+each item. "Done" means done on that one instrument (Spinsolve 80 Ultra,
+Expert 2.02.19); another model or version starts the list again, and should
+go faster.
 
-1. [ ] Script installs and loads: drag the folder onto the Expert menu
-       (S1 §4.2), select it, confirm the parameter interface renders
-       (`UNVERIFIED(1)`: ctrlLayout column convention at this row count,
-       `dv` divider rows, `$gData->…Menu$` references in a script; also
-       V2-era drift from the V1.4x manuals). Minutes of format fixing
-       expected, not architecture changes.
-2. [ ] `RunExpt` semantics on this install: `rxGain` override honored,
-       `saveData = "false"` honored, `result->tData` is the raw
-       unprocessed complex FID (not autophased/filtered), abort behavior
-       (`UNVERIFIED(2)`).
-3. [ ] Noise path (`UNVERIFIED(3)`): does the pulse-program compiler accept
-       the acquire-only event list in the macro header? If yes, create and
-       compile `SpinNoiseNoPulse` (documented copy+edit+compile flow, S2)
-       and set `useNoPulseSeq = "yes"`. Either way, verify no measurable
-       transmitter output during a noise block (scope/spectrum check if
-       available) — for the default path this validates "−85 dB = no
-       power" on this unit; the residual is already logged in answers.json.
-4. [ ] `rxGain` values (`UNVERIFIED(4)`): dump this model's menu
-       (`gData->rxGainMenu`), snap the ladder gains [0,20,40,60] to menu
-       values, find max stable noise gain with no ADC clipping. Also
-       confirm 65536 is in `nrPntsMenu` and 100 µs in `dwellTimeMenu`
-       (16384 pts @ 100 µs is documented in S1's own example; 65536 is
-       not).
-5. [ ] External lock (`UNVERIFIED(5)`): stock experiments suspend the lock
-       loop around every acquisition (`ucsUtilities:suspendLock()` /
-       `resumeLock()`, S3). Confirm this holds under `RunExpt` for ~7 s
-       acquisitions, whether the lock channel radiates near the ¹H band
-       during noise blocks, and whether the lock can stay frozen across
-       the whole noise series; set the `lockState` answer accordingly.
-6. [ ] Macro-written files (`UNVERIFIED(6)`): `save("acqu.par",
-       list(acqPar))` completeness vs a framework-written acqu.par;
-       `ucsFiles:saveMNovaData(result->tData, "data.1d", …)` output passes
-       `magritek_reader.py inspect`; `save()` accepts the `answers.json`
-       filename (fallback: write as `.par` and rename, or find the text
-       writer via F1/`listcom`).
-7. [ ] Timestamps (`UNVERIFIED(7)`): `time()` epoch and resolution (clock
-       audit needs differences at worst, an absolute anchor at best);
-       timezone; if a datetime-string command exists, replace the
-       `sessionTag` parameter with a real timestamp.
-8. [ ] Calibrated-pulse keys (`UNVERIFIED(8)`):
-       `gData->getXChannelParameters("1H")` key names on a ¹H system
-       (`PulseLength_1H`/`PowerLevel_1H` by analogy with the verified 19F
-       names); check the scaled reference pulse is ≥ 0.5 µs for this
-       system's p90 (raise `refPulse_deg` if the clamp engages).
-9. [ ] Run the full chain on real data: session → `pack` → `--selftest` →
-       upload to the staging endpoint.
-10. [ ] Measure loaded Q and estimate η (feeds the feasibility memo's
-        biggest unknowns); then look for the dip — expected within minutes
-        if the memo's box holds.
+1. [x] Script installs and loads. Done, after the line-ending, interface
+       and plot-layout fixes (bench table 1–3).
+2. [~] `RunExpt` semantics. `rxGain` override honoured for menu values;
+       `result->tData` comes back with the requested number of complex
+       points. Not checked: that it is free of any filtering or phase
+       correction; Stop pressed in mid-session (the one interrupted run
+       ended by removing the sample).
+3. [~] Noise path. Default path (`90Amplitude1H = -85`, 0.5 µs): no line
+       in a coherent average of the noise blocks on plain water. Still
+       open: a direct look at transmitter output during a noise block, and
+       the compiled `SpinNoiseNoPulse` experiment, which was not tried.
+4. [x] `rxGain` values. Menu −10 … 35 dB in 3 dB steps; ladder [−1, 8, 20,
+       35]; noise blocks at 35 dB, the top of the menu; 65536 points at
+       100 µs accepted. Still worth a look on any unit: that the 35 dB
+       noise record is nowhere near the ADC limits.
+5. [~] Lock. It is a ¹⁹F lock; it stayed on through the noise series and
+       the references stayed put. Open: whether the lock loop is suspended
+       during the 6.5 s acquisitions under `RunExpt`, and whether the lock
+       channel shows up in the ¹H band.
+6. [x] Macro-written files. `save("acqu.par", list(acqPar))` works;
+       `saveMNovaData` writes `data.1d` once `saveData`, `dataDirectory`
+       and `expName` are set (2N layout, bench table 7–8); `save()` refuses
+       `.json`, hence `answers.par`.
+7. [~] Timestamps. `time()` is relative. Macro 0.3.1 wrote block records
+       with `getdate()` / `gettime()` once (the sweep test). The date text
+       follows the PC's regional setting: this PC wrote `26-12-07`
+       (yy-mm-dd), not the documented `dd-mmm-yy`; the reader accepts both.
+       The PC clock's own accuracy is unknown.
+8. [x] Calibrated-pulse key `PulseLength_1H` confirmed (10.9 µs).
+9. [~] Full chain on real data: session → `pack` → `--selftest` done on a
+       real session. Not done: an upload to the staging endpoint, and a
+       report (the analysis cannot read these files yet).
+10. [ ] Loaded Q and η not measured. A spin-noise feature at the water line
+        was seen in a bench quick-look; preliminary, internal.
+11. [ ] Field sweep. Loop and files ran once; the field steps were wrong
+        (see [Field sweep](#field-sweep)). Not usable yet.
 
 ## Bundle mapping summary (schema 2.0)
 
 | meta.json field | source |
 |---|---|
 | `vendor` | `"magritek"` |
-| `instrument.magritek.spinsolve_software_version` | acqu.par `softwareVersion` (verbatim; machine-readable field confirmed in real output), else answers.json |
+| `instrument.magritek.spinsolve_software_version` | acqu.par `softwareVersion` (verbatim; present in framework-saved folders, absent from the macro's own acqu.par on 2.02.19), else the answers file, else "unknown" |
 | `instrument.magritek.rx_gain` | acqu.par `rxGain` (dB, verbatim) |
 | `instrument.magritek.data_format` | `"prospa-1d"` |
-| `spectrometer.h1_freq_mhz` | acqu.par `b1Freq` (MHz assumed) |
+| `spectrometer.h1_freq_mhz` | acqu.par `b1Freq`, else `b1Freq1H` (MHz; 80.0855 on the bench unit) |
 | `spectrometer.field_tesla` | `b1Freq`/42.5774689 |
 | `spectrometer.probe_type` | `"permanent-magnet-benchtop"` (2.0; the 1.2 fallback uses `"RT"`, the closest 1.x enum value) |
 | `experiments[].td` | 2 × `nrPnts` (Bruker TD convention: re+im points) |

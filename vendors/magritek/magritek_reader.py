@@ -5,8 +5,9 @@ magritek_reader.py -- Magritek Spinsolve session reader and bundle packer
 for the spin-noise network (Work Package B).
 
 Reads a session directory produced by spin_noise_run_spinsolve.mac
-(answers.json + numbered experiment folders, each holding acqu.par +
-data.1d) and packs it into a spin-noise network bundle zip:
+(answers.par, or answers.json, + numbered experiment folders, each
+holding acqu.par + data.1d) and packs it into a spin-noise network
+bundle zip:
 
     python3 vendors/magritek/magritek_reader.py pack <session_dir> [--out-dir D]
         [--schema-version 2.0|1.2]
@@ -43,14 +44,21 @@ STATUS / HONESTY:
     acqTime in ms, bandwidth in kHz, b1Freq in MHz, rxGain in dB).
     Real acqu.par files can repeat keys (e.g. `duration`); last value
     wins here, matching a plain sequential read.
-  * Still bench-only: every answers.json field (operator/macro
-    supplied), and acqu.par/data.1d as written by THIS macro's save
-    path (README checklist item 6).
-  * This adapter's pack path has never run against a real SESSION (only
-    a real single experiment folder). Real sessions are stamped
-    run_mode "external-acquisition"; the synthetic generator stamps
-    "desktest" via answers.json run_mode_hint so a test bundle can
-    never masquerade as data.
+  * Bench session 2026-12-07 (one Spinsolve 80 Ultra, SpinsolveExpert
+    2.02.19): the macro's own save path writes data.1d as 2N float32
+    (re/im pairs, no x axis, dataType 501), acqu.par with the 1H
+    frequency under b1Freq1H and doubles printed with a trailing d,
+    and the answers as answers.par (JSON text). All three are read
+    here. One real session of that day (93 noise blocks) packs and
+    passes the uploader's --selftest. That is one instrument and one
+    Expert version; nothing else has been tried.
+  * Not yet seen from a real instrument: the block time stamps of
+    macro 0.3.1 (end_date_local / end_time_local, the getdate() and
+    gettime() text). _block_epoch_ms tries the date layouts it knows
+    and builds no clock audit when none fits.
+  * Real sessions are stamped run_mode "external-acquisition"; the
+    synthetic generator stamps "desktest" via the answers file's
+    run_mode_hint so a test bundle can never masquerade as data.
 
 Schema: emits schema 2.0 by default (vendor "magritek" + the
 instrument.magritek block, per schema/meta.schema.json). `--schema-version
@@ -78,12 +86,13 @@ import hashlib
 import json
 import os
 import random
+import re
 import struct
 import sys
 import time
 import zipfile
 
-ADAPTER_VERSION = "0.1.0-draft"
+ADAPTER_VERSION = "0.2.0"
 VENDOR = "magritek"
 
 # Session-layout convention shared with spin_noise_run_spinsolve.mac:
@@ -106,6 +115,9 @@ def info(msg):
 # ---------------------------------------------------------------------------
 # Format parsers (format facts per nmrglue's Spinsolve reader; see header)
 # ---------------------------------------------------------------------------
+
+_PROSPA_DOUBLE = re.compile(r"^[-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?d$")
+
 
 def parse_acqu_par(path):
     """Parse a Spinsolve/Prospa acqu.par file into a dict.
@@ -137,7 +149,12 @@ def parse_acqu_par(path):
             try:
                 out[name] = float(value)
             except ValueError:
-                out[name] = value
+                # Prospa writes a double as e.g. 80.0855942999999968d
+                # (real acqu.par, Expert 2.02.19).
+                if _PROSPA_DOUBLE.match(value):
+                    out[name] = float(value[:-1])
+                else:
+                    out[name] = value
     if unparsed:
         out["_unparsed"] = unparsed
     return out
@@ -168,6 +185,7 @@ def read_1d(path):
         "payload_floats": payload_bytes // 4,
         "structure_ok": False,
         "n_complex_points": None,
+        "layout": None,
     }
     if payload_bytes % 4 != 0:
         return result
@@ -176,6 +194,13 @@ def read_1d(path):
     if xdim > 0 and nfloats == 3 * xdim:
         result["structure_ok"] = True
         result["n_complex_points"] = xdim
+        result["layout"] = "x-axis + interleaved re/im"
+    elif xdim > 0 and nfloats == 2 * xdim:
+        # What ucsFiles:saveMNovaData writes from a script (dataType 501,
+        # Expert 2.02.19, bench 2026-12-07): no x axis.
+        result["structure_ok"] = True
+        result["n_complex_points"] = xdim
+        result["layout"] = "interleaved re/im"
     return result
 
 
@@ -203,17 +228,31 @@ def read_session(session_dir):
     """
     warnings = []
     answers = {}
+    # The macro writes answers.par (JSON text: Prospa's save() refuses a
+    # .json name); answers.json is what the synthetic generator and a
+    # renamed file use.
     apath = os.path.join(session_dir, "answers.json")
+    if not os.path.isfile(apath):
+        apath = os.path.join(session_dir, "answers.par")
     if os.path.isfile(apath):
         try:
-            with open(apath, "r") as fh:
-                answers = json.load(fh)
+            with open(apath, "r", errors="replace") as fh:
+                text = fh.read()
+            # Prospa prints a double as 1785496d: not JSON. Strip the
+            # suffix where it follows a digit and ends a value.
+            text = re.sub(r"(?<=[0-9])d(?=\s*[,}\]])", "", text)
+            answers = json.loads(text)
         except ValueError as exc:
-            warnings.append("answers.json unparseable (%s) -- proceeding "
-                            "with acqu.par data only" % exc)
+            warnings.append("%s unparseable (%s) -- proceeding with "
+                            "acqu.par data only"
+                            % (os.path.basename(apath), exc))
     else:
-        warnings.append("no answers.json in session -- operator fields "
-                        "will be placeholders")
+        warnings.append("no answers.par / answers.json in session -- "
+                        "operator fields will be placeholders")
+
+    steps = sorted(e for e in os.listdir(session_dir)
+                   if e.startswith("step")
+                   and os.path.isdir(os.path.join(session_dir, e)))
 
     experiments = []
     for entry in sorted(os.listdir(session_dir)):
@@ -240,7 +279,7 @@ def read_session(session_dir):
             one_d = read_1d(data_path)
             if not one_d["structure_ok"]:
                 warnings.append("expno %d: data.1d payload does not match "
-                                "the expected 3*xDim float32 layout "
+                                "a 3*xDim or 2*xDim float32 layout "
                                 "(UNVERIFIED format variant?) -- packed "
                                 "verbatim anyway" % expno)
             files.append(("data/%d/data.1d" % expno, data_path))
@@ -254,6 +293,12 @@ def read_session(session_dir):
              "reference_close": 3}
     experiments.sort(key=lambda e: (phase[e["role"]], e["expno"]))
 
+    if not experiments and steps:
+        raise SystemExit(
+            "%s is a field-sweep session (%d step folders): every step is "
+            "a session of its own -- pack them one at a time, e.g.\n"
+            "  python3 vendors/magritek/magritek_reader.py pack %s"
+            % (session_dir, len(steps), os.path.join(session_dir, steps[0])))
     if not experiments:
         raise SystemExit("no experiment folders found under %s" % session_dir)
     return {"answers": answers, "experiments": experiments,
@@ -272,8 +317,49 @@ def _block_record(answers, expno):
     return {}
 
 
+_EPOCH_MS_MIN = 1.0e11   # 1973; anything smaller is not epoch milliseconds
+
+
+def _block_epoch_ms(blk):
+    """(start_ms, end_ms) of a block as epoch milliseconds, or (None, None).
+
+    Macro >= 0.3.1 records the PC's local date and time at the end of
+    the block as text (getdate() default "dd-mmm-yy", gettime()
+    "hh:mm:ss") plus Prospa's time() in seconds since Prospa started at
+    both ends: the end is absolute to 1 s, the duration exact to 1 ms.
+    Older files carry wall_start_ms / wall_end_ms; those are used only
+    when they are real epoch values (the bench drafts wrote time()*1000,
+    which is relative and is ignored here).
+    """
+    t0, t1 = blk.get("prospa_start_s"), blk.get("prospa_end_s")
+    d, t = blk.get("end_date_local"), blk.get("end_time_local")
+    if (isinstance(t0, (int, float)) and isinstance(t1, (int, float))
+            and t1 > t0 and isinstance(d, str) and isinstance(t, str)):
+        # The date text follows the PC's regional setting: the bench
+        # instrument of 2026-12-07 wrote "26-12-07" (yy-mm-dd), not the
+        # documented "dd-mmm-yy". Take the first reading that is a
+        # plausible acquisition date (2020 .. tomorrow).
+        for fmt in ("%d-%b-%y %H:%M:%S", "%d-%b-%Y %H:%M:%S",
+                    "%Y-%m-%d %H:%M:%S", "%y-%m-%d %H:%M:%S",
+                    "%d-%m-%Y %H:%M:%S", "%d-%m-%y %H:%M:%S"):
+            try:
+                end = time.mktime(time.strptime(
+                    "%s %s" % (d.strip(), t.strip()[:8]), fmt))
+            except (ValueError, OverflowError):
+                continue
+            if not (1577836800.0 < end < time.time() + 86400.0):
+                continue
+            return (int(round((end - (t1 - t0)) * 1000.0)),
+                    int(round(end * 1000.0)))
+    w0, w1 = blk.get("wall_start_ms"), blk.get("wall_end_ms")
+    if (isinstance(w0, (int, float)) and isinstance(w1, (int, float))
+            and w0 > _EPOCH_MS_MIN and w1 > w0):
+        return int(round(w0)), int(round(w1))   # schema: integers
+    return None, None
+
+
 def _local_iso(ms, fallback):
-    if isinstance(ms, (int, float)) and ms > 0:
+    if isinstance(ms, (int, float)) and ms > _EPOCH_MS_MIN:
         return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(ms / 1000.0))
     return fallback
 
@@ -321,8 +407,8 @@ def _experiment_entry(exp, answers, fallback_time):
         "rg": 10.0 ** (float(rx_gain_db) / 20.0),
         "ns": ns,
         "aq_s_per_row": int(nr_pnts) * float(dwell_us) * 1.0e-6,
-        "started_local": _local_iso(blk.get("wall_start_ms"), fallback_time),
-        "finished_local": _local_iso(blk.get("wall_end_ms"), fallback_time),
+        "started_local": _local_iso(_block_epoch_ms(blk)[0], fallback_time),
+        "finished_local": _local_iso(_block_epoch_ms(blk)[1], fallback_time),
     }
 
 
@@ -332,14 +418,9 @@ def _clock_audit(answers, experiments):
     blocks = []
     by_expno = {e["expno"]: e for e in experiments}
     for blk in answers.get("blocks", []):
-        t0, t1 = blk.get("wall_start_ms"), blk.get("wall_end_ms")
+        t0, t1 = _block_epoch_ms(blk)
         exp = by_expno.get(blk.get("expno"))
-        # Accept ints or floats: the Prospa macro interpolates numbers
-        # into JSON and float formatting cannot be guaranteed from there.
-        if exp is None or not isinstance(t0, (int, float)) \
-                or not isinstance(t1, (int, float)):
-            continue
-        if t0 <= 0 or t1 <= t0:
+        if exp is None or t0 is None:
             continue
         acqu = exp["acqu"]
         nr_pnts = acqu.get("nrPnts")
@@ -384,6 +465,8 @@ def build_meta(session, schema_version="2.0"):
     b1 = None
     for exp in experiments:
         v = exp["acqu"].get("b1Freq")
+        if not (isinstance(v, (int, float)) and v > 0):
+            v = exp["acqu"].get("b1Freq1H")     # real acqu.par key
         if isinstance(v, (int, float)) and v > 0:
             b1 = float(v)
             break
@@ -558,7 +641,8 @@ def pack(session_dir, out_dir=None, schema_version="2.0"):
     for exp in session["experiments"]:
         files.extend(exp["files"])
     if session["answers_path"]:
-        files.append(("data/answers.json", session["answers_path"]))
+        files.append(("data/" + os.path.basename(session["answers_path"]),
+                      session["answers_path"]))
 
     for arc, path in files:
         h = hashlib.sha256()
