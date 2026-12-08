@@ -733,6 +733,98 @@ Usually a Windows-editor injury. The loaders tolerate the Notepad
 BOM automatically; if the message mentions curly "smart quotes",
 recreate the file in a plain-text editor.
 
+### 3a. Spinsolve: running `spin_noise_run_spinsolve.mac` in SpinsolveExpert
+
+Every entry here was met on one instrument (Spinsolve 80 Ultra,
+SpinsolveExpert 2.02.19, bench session 2026-12-07) and fixed in macro
+0.3.1. They are kept because another model or Expert version, or a
+copy of the file that went through the wrong tool, will meet them
+again. Background: `vendors/magritek/README.md`, "Bench session
+2026-12-07".
+
+**Nothing happens when I pick the script from the menu; typed in the
+command line it says "Procedure 'interface' not found".**
+The file has Unix line endings. Prospa then reads the whole macro as
+one line, defines nothing, and says nothing. The macro must have
+Windows (CRLF) endings. A git checkout of this repository gives them
+(`.gitattributes`); a copy pasted through a web page, saved from an
+editor set to LF, or converted by a transfer tool does not. Check on
+the Spinsolve PC: open the file in Notepad++ (View > Show Symbol >
+Show End of Line shows CR LF on every line) or convert it there (Edit
+> EOL Conversion > Windows), save, and pick the script again. When the
+file is read properly the command line prints
+"spin_noise_run_spinsolve: added to the experiment list".
+
+**The script appears twice in the menu bar.**
+The folder was dragged onto the menu twice. Edit > Edit pulse program
+menus, select the duplicate, remove, Save (User Manual V1.41 §4.2).
+
+**"rxGain index is not valid - resetting to -1 dB" (or another
+value).**
+The gain asked for is not on this model's receiver-gain menu. It is
+not an error to Expert: it carries on at the gain it names, so the
+session runs at gains you did not ask for. On the 80 Ultra the menu
+is −10 … 35 dB in 3 dB steps and the macro's defaults (ladder −1, 8,
+20, 35; reference 8; noise 35) are on it. On another model, open the
+"Noise rx gain" dropdown in the script's parameter list, note the
+values offered, and set the two gain parameters to listed values; if
+the ladder rungs are off the menu too, edit the `ladderGains = […]`
+line in `runSet` and tell the maintainer the menu, so the next person does
+not have to.
+
+**"invalid extension for this data".**
+The pre-bench draft of the macro (0.2.0) tried to write
+`answers.json`; Prospa's `save()` accepts only its own extensions.
+Current versions write `answers.par` (the same JSON text), and the
+packer reads either. Fetch the current macro.
+
+**"more variables specified than returned", in `getPlotReferences`,
+often followed by "null variable -> class function".**
+The stock Proton experiment asks for two plot regions and the script
+offered one. Also the pre-bench draft: fetch the current macro. If it appears with the current macro, the Proton experiment on
+this Expert version wants a different plot layout; send the full text
+of the message and the Expert version.
+
+**"invalid operator" pointing at a line that builds a dialog text.**
+Prospa did not parse a string with several `$…$` substitutions. The
+pre-bench draft again; the current macro uses one substitution per
+line.
+
+**The session folders hold `acqu.par` but no `data.1d`.**
+`ucsFiles:saveMNovaData` writes nothing unless the parameter list it
+is given says `saveData = "true"` and names the folder
+(`dataDirectory`, `expName`). Macro 0.3.1 sets these. If you
+see it with the current macro, look in the Expert data folder
+(`C:\Data` or wherever this install saves) for stray files from the
+time of the run and report what is there.
+
+**A field sweep stops at once: "A field sweep needs the lock settings
+of this Expert session".**
+The sweep moves the field by changing the lock's target frequency,
+and Expert only holds the lock settings (`gLock->uBPar`) after Setup
+> Find lock signal has run since Expert was started. Run it, then
+run the script again. Nothing was acquired and nothing was changed.
+
+**After a field sweep (or a field step made by hand) the line is not
+where it was.**
+The field sweep does not work yet (bench test of 7 December 2026: the
+line went hundreds of Hz from where the step should have put it, and
+the lock frequency afterwards was not the starting one). Run **Lock
+and Calibrate** to get the normal lock back, and leave `sweepSteps =
+1`. The starting lock frequency of every sweep attempt is in
+`<session>/lock_at_start.par`; `print(gLock->uBPar->b1Freq)` in the
+command line shows the current one.
+
+**"Can't nest try statements".**
+Prospa allows one `try` at a time, including across procedure calls.
+Macro 0.3.1 has none nested; a private edit that wraps a call to
+`runSet` or `runBlock` in `try` will stop with this message.
+
+**`magritek_reader.py pack` says "is a field-sweep session (N step
+folders)".**
+Each `step<k>` folder of a sweep is a session of its own. Pack them
+one at a time; the message gives the first command.
+
 ---
 
 ## 4. Uploading

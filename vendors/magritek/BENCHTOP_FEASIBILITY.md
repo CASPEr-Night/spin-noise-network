@@ -6,6 +6,20 @@ this directory — run it to reproduce the tables. Assumptions are stated as
 ranges; the ranges ARE the claim. Contact: John W. Blanchard,
 jwbquantum@gmail.com.*
 
+> **Note, 2026-12-07.** A first bench session has now taken place on one
+> instrument (Spinsolve 80 Ultra, SpinsolveExpert 2.02.19; see
+> `README.md`, "Bench session 2026-12-07"). Two things from it bear on
+> this memo. First, sample composition: the small-flip reference signal
+> decayed at 2.1 /s for 5 % H₂O in D₂O and at 11 /s for plain water in the
+> same tube and probe. That is the radiation-damping rate λ_r doing what
+> section 2 says it does, and it means the numbers below are for plain
+> water only. Second, a spin-noise feature at the water line was seen in a
+> bench quick-look of a plain-water record; preliminary, internal. It was
+> smaller than the box in section 3 and partly dispersive, which is what a
+> probe sitting off the line's frequency gives. Loaded Q, η and the probe
+> detuning have not been measured on that instrument, so nothing below has
+> been revised and nothing below has been confirmed.
+
 ---
 
 ## 1. Question

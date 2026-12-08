@@ -6,9 +6,11 @@ session directory so the magritek adapter + packer + uploader selftest
 chain is testable today, without hardware.
 
     python3 vendors/magritek/make_synthetic_magritek_data.py [--out-dir D]
+        [--variant legacy|macro|dsuffix|sweep]
 
 Prints exactly one line on stdout: the session directory path. The
-session mimics what spin_noise_run_spinsolve.mac is designed to write:
+default ("legacy") session is the layout the adapter was first written
+against (nmrglue's description of a framework-saved experiment):
 
     <session>/answers.json
     <session>/10,14,15,16   rxGain ladder   (acqu.par + data.1d each)
@@ -20,12 +22,30 @@ The .1d payloads are white pseudo-noise in the layout documented by
 nmrglue's Spinsolve reader (32-byte header of eight uint32 LE
 [owner, format, version, dataType, xDim, yDim, zDim, qDim], then float32
 LE: xDim x-axis values followed by xDim interleaved re/im pairs). The
-header magic values written here are SYNTHETIC placeholders -- the real
-values are UNVERIFIED until the bench session; the reader deliberately
-checks structure, not magic.
+header words written here are the ones seen in real files (ASCII
+"PROS", "DATA", "V1.1"); the reader deliberately checks structure, not
+magic.
 
-answers.json carries run_mode_hint "desktest" so the resulting bundle can
-NEVER be mistaken for a real record.
+The other variants copy what the macro was seen to write on a real
+instrument (Spinsolve 80 Ultra, SpinsolveExpert 2.02.19, 2026-12-07):
+
+  macro    answers.par (JSON text, not .json) with the 0.3.1 block
+           fields (prospa_start_s, prospa_end_s, end_date_local,
+           end_time_local) and lock_offset_1h_hz; data.1d as 2N float32
+           (interleaved re/im, no x axis, dataType 501); acqu.par with
+           `b1Freq1H = 80.0855942999999968d` (Prospa double, trailing
+           d) and no b1Freq key.
+  dsuffix  as "macro", but answers.par as the 0.2.x bench drafts wrote
+           it: numbers with Prospa's trailing d and wall_*_ms values
+           that are milliseconds since Prospa started, not epoch time.
+           The reader must parse it and must NOT build a clock audit
+           from it.
+  sweep    a field-sweep parent folder holding only step0/ and step1/,
+           each a "macro" session of its own.
+
+Every variant carries run_mode_hint "desktest" in its answers file so
+the resulting bundle can NEVER be mistaken for a real record. (The real
+macro does not write that key; it is the generator's safety stamp.)
 
 Python 3 stdlib only, nothing newer than 3.6.
 """
@@ -49,6 +69,16 @@ NOISE_PNTS = 8192           # small, so the test bundle stays tiny
 LADDER = [(10, 0.0), (14, 20.0), (15, 40.0), (16, 60.0)]
 NOISE_GAIN_DB = 60.0
 REF_GAIN_DB = 20.0
+
+
+# Constants of the macro-shaped variants (real-instrument layout).
+REAL_B1_TEXT = "80.0855942999999968d"   # as Prospa prints a double
+REAL_B1_MHZ = 80.0855942999999968
+REAL_LADDER = [(10, -1.0), (14, 8.0), (15, 20.0), (16, 35.0)]
+REAL_NOISE_GAIN_DB = 35.0
+REAL_REF_GAIN_DB = 8.0
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 def info(msg):
@@ -94,18 +124,173 @@ def write_1d(path, pnts, seed):
         fh.write(struct.pack("<%df" % len(payload), *payload))
 
 
+def write_acqu_par_real(path, expno, session, pnts, gain_db):
+    """acqu.par as save("acqu.par", list(acqPar)) wrote it at the bench:
+    b1Freq1H as a Prospa double with trailing d, no b1Freq key."""
+    lines = [
+        '90Amplitude1H = -85',
+        'accumulate = "yes"',
+        'acqTime = %g' % (pnts * DWELL_US * 1.0e-3),
+        'b1Freq1H = %s' % REAL_B1_TEXT,
+        'bandwidth = %g' % (1000.0 / DWELL_US),
+        'dataDirectory = "%s"' % session,
+        'dwellTime = %g' % DWELL_US,
+        'experiment = "Proton"',
+        'expName = "%d"' % expno,
+        'nrPnts = %d' % pnts,
+        'nrScans = 1',
+        'nucleus = "1H"',
+        'pulseLength1H = 0.5',
+        'rxChannel = "1H"',
+        'rxGain = %g' % gain_db,
+        'rxPhase = 0',
+        'saveData = "true"',
+    ]
+    with open(path, "w") as fh:
+        fh.write("\r\n".join(lines) + "\r\n")
+
+
+def write_1d_real(path, pnts, seed):
+    """data.1d as ucsFiles:saveMNovaData wrote it from the script:
+    dataType 501, 2N float32 (interleaved re/im), no x axis."""
+    rng = random.Random(seed)
+    header = struct.pack("<8I", 0x534F5250, 0x41544144, 0x312E3156,
+                         501, pnts, 1, 1, 1)
+    payload = []
+    for _ in range(pnts):
+        payload.append(rng.gauss(0.0, 1.0))
+        payload.append(rng.gauss(0.0, 1.0))
+    with open(path, "wb") as fh:
+        fh.write(header)
+        fh.write(struct.pack("<%df" % len(payload), *payload))
+
+
+def _prospa_date(epoch_s):
+    """getdate() default text, e.g. 07-Dec-26 (English month names
+    whatever the locale of the machine running this generator)."""
+    lt = time.localtime(epoch_s)
+    return "%02d-%s-%02d" % (lt.tm_mday, MONTHS[lt.tm_mon - 1],
+                             lt.tm_year % 100)
+
+
+def make_macro_session(session, old_style, lock_offset_hz=0.0):
+    """One session folder in the layout the macro writes on hardware.
+
+    old_style False: answers.par as macro 0.3.1 writes it.
+    old_style True : answers.par as the 0.2.x bench drafts wrote it
+                     (trailing-d numbers, relative wall_*_ms)."""
+    os.makedirs(session)
+    plan = []
+    for expno, gain in REAL_LADDER:
+        plan.append((expno, "rg_ladder", REF_PNTS, gain))
+    plan.append((11, "reference_open", REF_PNTS, REAL_REF_GAIN_DB))
+    for k in range(3):
+        plan.append((20 + k, "noise", NOISE_PNTS, REAL_NOISE_GAIN_DB))
+    plan.append((13, "reference_close", REF_PNTS, REAL_REF_GAIN_DB))
+
+    # Whole seconds, so the "hh:mm:ss" text loses nothing.
+    wall = float(int(time.time()) - 600)
+    prospa = 1785.496          # seconds since Prospa started
+    recs = []
+    for expno, role, pnts, gain in plan:
+        d = os.path.join(session, str(expno))
+        os.makedirs(d)
+        write_acqu_par_real(os.path.join(d, "acqu.par"), expno, session,
+                            pnts, gain)
+        write_1d_real(os.path.join(d, "data.1d"), pnts, seed=expno * 7919)
+        dur = float(int(pnts * DWELL_US * 1.0e-6 + 1.999))  # whole seconds
+        t0, t1 = prospa, prospa + dur
+        wall += dur
+        if old_style:
+            recs.append('{"expno": %d, "role": "%s", "rx_gain_db": %g, '
+                        '"wall_start_ms": %dd, "wall_end_ms": %dd}'
+                        % (expno, role, gain, round(t0 * 1000.0),
+                           round(t1 * 1000.0)))
+        else:
+            recs.append('{"expno": %d, "role": "%s", "rx_gain_db": %g, '
+                        '"prospa_start_s": %.3f, "prospa_end_s": %.3f, '
+                        '"end_date_local": "%s", "end_time_local": "%s"}'
+                        % (expno, role, gain, t0, t1, _prospa_date(wall),
+                           time.strftime("%H:%M:%S", time.localtime(wall))))
+        prospa = t1 + 0.002
+        wall += 1.0
+
+    version = "0.2.6-bench" if old_style else "0.3.1"
+    lines = [
+        '{',
+        '  "writer": "make_synthetic_magritek_data.py imitating '
+        'spin_noise_run_spinsolve.mac %s (SYNTHETIC -- never a science '
+        'record)",' % version,
+        '  "run_mode_hint": "desktest",',
+        '  "facility_slug": "ci-magritek",',
+        '  "institution": "CI selftest (synthetic)",',
+        '  "city": "Nowhere",',
+        '  "country": "n/a",',
+        '  "contact_email": "",',
+        '  "contact_consent": "no",',
+        '  "sample_description": "synthetic water (no sample exists)",',
+        '  "h2o_fraction_pct": 100,',
+        '  "d2o_pct": 0,',
+        '  "additives": "none",',
+        '  "tube_od_mm": 5,',
+        '  "sample_volume_ul": 550,',
+        '  "vt_setpoint_k": 300,',
+        '  "lock_state": "on",',
+    ]
+    if old_style:
+        lines.append('  "b1_freq_mhz": %s,' % REAL_B1_TEXT)
+    else:
+        lines.append('  "lock_offset_1h_hz": %.3f,' % lock_offset_hz)
+        lines.append('  "b1_freq_mhz": %.9f,' % REAL_B1_MHZ)
+    lines += [
+        '  "p90_us": 10.9,',
+        '  "ref_tip_deg": 5,',
+        '  "noise_pulse_mode": "builtin-minamp",',
+        '  "noise_pulse_amp_db": -85,',
+        '  "noise_pulse_len_us": 0.5,',
+        '  "blocks": [%s]' % ", ".join(recs),
+        '}',
+    ]
+    with open(os.path.join(session, "answers.par"), "w") as fh:
+        fh.write("\r\n".join(lines) + "\r\n")
+    return len(plan)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Build a synthetic Spinsolve spin-noise session.")
     parser.add_argument("--out-dir", default=None,
                         help="parent directory (default: "
                              "vendors/magritek/synthetic_sessions/)")
+    parser.add_argument("--variant", default="legacy",
+                        choices=("legacy", "macro", "dsuffix", "sweep"),
+                        help="session layout (see the module docstring)")
     args = parser.parse_args(argv)
 
     parent = args.out_dir or os.path.join(HERE, "synthetic_sessions")
     if not os.path.isdir(parent):
         os.makedirs(parent)
     stamp = time.strftime("%Y%m%d_%H%M%S")
+    if args.variant != "legacy":
+        session = os.path.join(parent, "spinnoise_ci-magritek_%s_%s"
+                               % (args.variant, stamp))
+        if args.variant == "sweep":
+            os.makedirs(session)
+            n = 0
+            for k in range(2):
+                n += make_macro_session(
+                    os.path.join(session, "step%d" % k), False,
+                    lock_offset_hz=50.0 * k)
+            with open(os.path.join(session, "lock_at_start.par"),
+                      "w") as fh:
+                fh.write("lockB1Freq_MHz = 75.349500000\r\n")
+        else:
+            n = make_macro_session(session, args.variant == "dsuffix")
+        info("synthetic Spinsolve session, variant %s (%d experiments): %s"
+             % (args.variant, n, session))
+        print(session)
+        return 0
+
     session = os.path.join(parent, "spinnoise_ci-magritek_%s" % stamp)
     os.makedirs(session)
 

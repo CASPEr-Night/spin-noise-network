@@ -162,7 +162,7 @@ SINGLENOISE = 0           # 1 (argv 'singlenoise', v0.8.6): NEVER split,
 
 # Single source of truth for the script version.  KEEP IN SYNC with the
 # repository VERSION file (testing/static_check.py enforces the match).
-SCRIPT_VERSION  = "0.8.7"
+SCRIPT_VERSION  = "0.8.8"
 # NOTE: no module constant named PROGRAM_VERSION -- TopSpin's TopCmds
 # exports a FUNCTION of that name and `from TopCmds import *` (below)
 # overwrote the alias, so v0.7.3 bundles carry "<function PROGRAM_VERSION

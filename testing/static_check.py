@@ -1506,6 +1506,47 @@ check("data policy: DATA_POLICY.md's version is the one the acquisition "
 
 
 # --------------------------------------------------------------------------
+# Magritek Prospa macros (bench session 2026-12-07, Spinsolve 80 Ultra,
+# SpinsolveExpert 2.02.19): a macro saved with Unix line endings is read
+# as one long line -- selecting it from the menu does nothing and the
+# command line reports "Procedure 'interface' not found". Every .mac under
+# vendors/magritek must therefore be pure ASCII with CRLF line endings
+# throughout (.gitattributes pins eol=crlf for the checkout), and every
+# procedure( must be closed by an endproc(.
+# --------------------------------------------------------------------------
+import glob as _glob
+
+_MAC_FILES = sorted(_glob.glob(os.path.join(REPO, "vendors", "magritek",
+                                            "*.mac")))
+check("magritek: at least one Prospa macro under vendors/magritek/*.mac",
+      len(_MAC_FILES) >= 1)
+for _mac in _MAC_FILES:
+    _rel = os.path.relpath(_mac, REPO)
+    with open(_mac, "rb") as fh:
+        _mb = fh.read()
+    _bad = [i for i, b in enumerate(_mb) if b >= 128]
+    check("magritek: %s is pure ASCII" % _rel, not _bad,
+          "first non-ASCII byte at offset %s" % (_bad[0] if _bad else ""))
+    _bare_lf = len(re.findall(br"(?<!\r)\n", _mb))
+    _bare_cr = len(re.findall(br"\r(?!\n)", _mb))
+    check("magritek: %s has CRLF line endings throughout (Prospa reads a "
+          "Unix-ending macro as one line) and ends with one" % _rel,
+          _bare_lf == 0 and _bare_cr == 0 and _mb.endswith(b"\r\n"),
+          "%d bare LF, %d bare CR" % (_bare_lf, _bare_cr))
+    _mt = _mb.decode("ascii", "replace")
+    _n_proc = len(re.findall(r"^[ \t]*procedure\(", _mt, re.MULTILINE))
+    _n_end = len(re.findall(r"^[ \t]*endproc\(", _mt, re.MULTILINE))
+    check("magritek: %s closes every procedure( with an endproc("
+          % _rel, _n_proc >= 1 and _n_proc == _n_end,
+          "%d procedure( vs %d endproc(" % (_n_proc, _n_end))
+with open(os.path.join(REPO, ".gitattributes"), "r", encoding="utf-8") as fh:
+    _GA = fh.read()
+check("magritek: .gitattributes pins vendors/magritek/*.mac to CRLF",
+      re.search(r"^vendors/magritek/\*\.mac\s+text\s+eol=crlf\s*$", _GA,
+                re.MULTILINE) is not None)
+
+
+# --------------------------------------------------------------------------
 print("")
 if FAILURES:
     print("%d CHECK(S) FAILED" % len(FAILURES))

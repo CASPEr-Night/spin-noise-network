@@ -85,7 +85,7 @@ commands mocked — runnable on a free processing-only TopSpin install
 |---|---|---|
 | **Bruker** (TopSpin 2.x–4.x; 5.0 untested — reports welcome) | full/automatic: the `topspin/spin_noise_run.py` orchestrator acquires, tags, and bundles everything itself; `packer/pack_bundle.py --vendor bruker` additionally repacks any existing TopSpin expno tree | Desk-tested end to end (real-Jython harness + packer round-trip); first supervised pilot pending |
 | **JEOL** (Delta) | converter path: acquire with Delta, then pack the exported data with `packer/pack_bundle.py --vendor jeol`; acquisition automation to be developed with a partner facility | Adapter interface + schema block defined; reader **draft pending partner-facility validation** (.jdf parsing to follow the MIT-licensed [jeolconverter v1.0.1](https://www.npmjs.com/package/jeolconverter) (cheminfo, npm), with attribution) |
-| **Magritek** (Spinsolve/SpinsolveExpert) | scripted path: a Prospa-driven acquisition plus `packer/pack_bundle.py --vendor magritek` | Adapter interface + schema block defined; reader **pending bench validation** (file conventions per [nmrglue's spinsolve reader](https://nmrglue.readthedocs.io/en/latest/reference/spinsolve.html)) |
+| **Magritek** (Spinsolve/SpinsolveExpert) | scripted path: the SpinsolveExpert script `vendors/magritek/spin_noise_run_spinsolve.mac` acquires, then `vendors/magritek/magritek_reader.py pack` (or `packer/pack_bundle.py --vendor magritek`) bundles | **First bench session done on one instrument** (Spinsolve 80 Ultra, SpinsolveExpert 2.02.19, 2026-12-07): the fixed-field run, packing and `--selftest` worked there. The automated field sweep does not work yet. Untested: other models and Expert versions, unattended running, an upload of real data. The analysis report cannot read Spinsolve raw data yet. See `vendors/magritek/README.md` (file conventions first taken from [nmrglue's spinsolve reader](https://nmrglue.readthedocs.io/en/latest/reference/spinsolve.html)) |
 | **Agilent/Varian** (VnmrJ 2.x–3.x, [OpenVnmrJ](https://github.com/OpenVnmrJ)) | converter path: acquire with VnmrJ's ordinary tools (Tier-1 checklist) or the draft MAGICAL macro `vendors/agilent/spin_noise_run.mac`, then pack with `packer/pack_bundle.py --vendor agilent` | Adapter interface + schema block defined; reader **draft pending partner-facility validation** (fid/procpar layout per [nmrglue's varian reader](https://nmrglue.readthedocs.io/en/latest/reference/varian.html), BSD-3; macro constructs verified against OpenVnmrJ manuals + Agilent's shipped `cryo_noisetest`); partner instrument identified (400 MHz DD2, VnmrJ 3.2) — see `vendors/agilent/README.md` |
 | **Nanalysis** (NMReady benchtops) | converter-first: acquire with the standard software, export JCAMP-DX FIDs, pack with `packer/pack_bundle.py --vendor nanalysis` | Draft — reader validated against real NMReady exports; partner validation pending (`vendors/nanalysis/`) |
 
@@ -352,6 +352,23 @@ covers ~10 GB), set the shared token, and hand facilities the endpoint + token p
   Jython harness (a virtual Friday-to-Monday weekend across a daylight-saving change, a zg
   held 30 h, the split layout) and on a re-packed synthetic bundle whose science matches the
   unsplit one; not yet run on hardware. Reports of earlier bundles are unchanged.
+- **v0.8.8 is the Magritek Spinsolve port after its first session on an instrument.** On
+  7 December 2026 the SpinsolveExpert script ran for the first time, on one Spinsolve 80
+  Ultra with SpinsolveExpert 2.02.19. As drafted it did not load;
+  `vendors/magritek/spin_noise_run_spinsolve.mac` 0.3.1 carries every fix of that
+  afternoon (Windows line endings, the parameter interface, two plot regions, receiver gains on the instrument's
+  menu, `answers.par` in place of `answers.json`, the settings Expert needs before it
+  writes `data.1d`, block times from the PC's date and time), and the fixed-field run now
+  goes from the opening reference to the closing one and writes its files.
+  `vendors/magritek/magritek_reader.py` 0.2.0 reads those files as the instrument really
+  writes them, and a real session packs and passes the uploader's self-test.
+  `vendors/magritek/quicklook_spinsolve.py` is a bench quick-look, not the network report.
+  A spin-noise feature at the water line was seen in that quick-look; preliminary,
+  internal. Not there yet: the macro's field sweep (the loop and its files ran, the field
+  did not go where it was told; leave `sweepSteps = 1`), any other model or Expert
+  version, unattended running, an upload of real data, and a report: the analysis cannot
+  read Spinsolve raw data. The TopSpin script, the packer and the uploader change in
+  version number only.
 - **v0.8.7 adopts data policy 1.1: read-only access for members of the CASPEr collaboration.**
   CASPEr@night is part of the wider CASPEr effort, and the people best placed to check this
   analysis are in that collaboration. Under `DATA_POLICY.md` version 1.1 its members may be
